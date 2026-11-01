@@ -1,4 +1,8 @@
 import numpy as np
+import matplotlib.pyplot as plt
+from carma import CarmaModel
+from acf import sample_acf, renewal_acf
+
 
 def get_renewal_times(n: int, beta: float = 1, seed: int = 32) -> np.ndarray:
     """Get renewal times of the exponential process."""
@@ -12,4 +16,5 @@ def get_renewal_times(n: int, beta: float = 1, seed: int = 32) -> np.ndarray:
     rng = np.random.default_rng(seed)
     gaps = rng.exponential(scale=1/beta, size=n)
     return np.cumsum(gaps)
+
 

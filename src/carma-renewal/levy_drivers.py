@@ -14,9 +14,13 @@ class LevyProcess(Protocol):
         """Return the increments and their cumulative path."""
         ...
 
+    @property
+    def sigma2_l1(self) -> float:
+        """Return the variance of the L(1) random variable."""
+        ...
 
 @dataclass
-class BrownianMotion:
+class BrownianMotionProcess:
     """Brownian motion process."""
     mu: float
     sigma2: float
@@ -31,7 +35,10 @@ class BrownianMotion:
     def name(self):
         return f"Brownian Motion. Mu: {self.mu}, Sigma2: {self.sigma2}"
 
-    
+    @property
+    def sigma2_l1(self):
+        return self.sigma2
+
     def get_increments(self, times: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Get increments of the Brownian motion process."""
         delta_times = np.diff(times, prepend=0)
@@ -42,33 +49,6 @@ class BrownianMotion:
     def expected_value(self, times: np.ndarray) -> float:
         return self.mu * times
 
-
-@dataclass
-class BrownianMotionWithDrift:
-    """Brownian motion process with drift."""
-    b: float
-    sigma2: float = 1.0
-
-    def __post_init__(self):
-        if not np.isfinite(self.b):
-            raise ValueError("b must be finite")
-        if not np.isfinite(self.sigma2) or self.sigma2 <= 0:
-            raise ValueError("sigma2 must be positive and finite")
-        
-
-    @property
-    def name(self):
-        return f"Brownian Motion with Drift. B: {self.b}, Mu: 0, Sigma2: {self.sigma2}"
-
-    def get_increments(self, times: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
-        """Get increments of the Brownian motion process."""
-        delta_times = np.diff(times, prepend=0)
-        increments = rng.normal(loc=self.b * delta_times, scale=np.sqrt(self.sigma2 * delta_times))
-        path = np.cumsum(increments)
-        return increments, path
-
-    def expected_value(self, times: np.ndarray) -> float:
-        return self.b * times
 
 
 @dataclass
@@ -83,6 +63,10 @@ class PoissonProcess:
     @property
     def name(self):
         return f"Poisson Process. Lambda: {self._lambda}"
+
+    @property
+    def sigma2_l1(self):
+        return self._lambda
 
     def get_increments(self, times: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Get increments of the Poisson process."""
@@ -115,6 +99,10 @@ class CompoundPoissonProcess:
     def name(self):
         return f"Compound Poisson Process. Lambda: {self._lambda}, Mu: {self.mu}, Sigma2: {self.sigma2}"
 
+    @property
+    def sigma2_l1(self):
+        return self._lambda* (self.sigma2 + self.mu**2)
+
     def get_increments(self, times: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Get increments of the compound Poisson process."""
         delta_times = np.diff(times, prepend=0)
@@ -145,6 +133,10 @@ class GammaProcess:
     def name(self):
         return f"Gamma Process. Alpha: {self.alpha}, Beta: {self.beta}"
 
+    @property
+    def sigma2_l1(self):
+        return self.alpha / self.beta**2
+
     def get_increments(self, times: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Get increments of the gamma process."""
         delta_times = np.diff(times, prepend=0)
@@ -172,6 +164,10 @@ class SymmetricVarianceGammaProcess:
     def name(self):
         return f"Symmetric Variance Gamma Process. Alpha: {self.alpha}, Beta: {self.beta}"
 
+    @property
+    def sigma2_l1(self):
+        return 2 * (self.alpha / self.beta**2)
+
     def get_increments(self, times: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
         """Get increments of the symmetric variance gamma process."""
         delta_times = np.diff(times, prepend=0)
@@ -196,10 +192,10 @@ if __name__ == "__main__":
     if RENEWAL_TIMES:
         times = get_renewal_times(n=100, beta = 1, seed=SEED)
     else:
-        times = np.linspace(0, 5, 100)
+        times = np.linspace(0, 10, 1000)
 
 
-    levy_process = GammaProcess(alpha=2, beta=2)
+    levy_process = BrownianMotionProcess(mu=2, sigma2=1)
     increments, path = levy_process.get_increments(times)
 
     # start from zero

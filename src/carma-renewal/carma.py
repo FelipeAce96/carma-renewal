@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import numpy as np
 from levy_drivers import LevyProcess
+from scipy.linalg import expm, solve_continuous_lyapunov
 
 
 @dataclass
@@ -39,7 +40,7 @@ class CarmaModel:
 
     params: CarmaParameters
     levy_process: LevyProcess
-    
+
 
     def __post_init__(self):
 
@@ -88,6 +89,23 @@ class CarmaModel:
             b[: self.params.q] = self.params.b_free
         b[self.params.q] = 1.0
         return b
+
+    @property
+    def covariance_matrix(self) -> np.ndarray:
+        return solve_continuous_lyapunov(
+            self.companion_matrix, -np.outer(self.ep, self.ep)
+        )
+
+    def autocovariance(self, lag: float) -> float:
+        """Compute gamma_Y(h) = Var(L(1)) b.T exp(A |h|) Sigma b."""
+        if not np.isfinite(lag):
+            raise ValueError("lag must be finite")
+        matrix = self.companion_matrix
+        b = self.b_vector
+        cov_matrix = self.covariance_matrix
+        exp_matrix = expm(matrix * abs(lag))
+        return float(self.levy_process.sigma2_l1 * (b @ exp_matrix @ cov_matrix @ b))
+
 
     def simulate(
         self,
@@ -151,20 +169,22 @@ class CarmaModel:
 
     
 if __name__ == "__main__":
-    from levy_drivers import BrownianMotion, SEED, PoissonProcess, GammaProcess
+    from levy_drivers import *
     from utils import get_renewal_times
+    from acf import plot_acf_comparison
     import matplotlib.pyplot as plt
 
 
     params = CarmaParameters(a=np.array([0.8, 0.6]), b_free=np.array([0.2]))
-    levy_process = GammaProcess(alpha=2, beta=2)
+    levy_process = BrownianMotionProcess(mu=0, sigma2=1)
     carma_model = CarmaModel(params=params, levy_process=levy_process)
     # print(f"CARMA Model: {carma_model}. (p={carma_model.params.p}, q={carma_model.params.q})")
     # print(f"Companion Matrix:\n{carma_model.companion_matrix}")
     # print(f"Roots: {carma_model.roots}")
 
     # times = np.linspace(0, 10, 100)
-    times = get_renewal_times(n=100, beta = .5, seed=SEED)
+    beta = 0.5
+    times = get_renewal_times(n=100, beta=beta)
     values = carma_model.simulate(times=times, delta=0.01)
 
     plt.figure(figsize=(10, 6))
@@ -174,3 +194,6 @@ if __name__ == "__main__":
     plt.ylabel("Process Value")
     plt.legend()
     plt.show()
+
+
+    plot_acf_comparison(max_lag=80, times=times, values=values, model=carma_model, beta=beta)
