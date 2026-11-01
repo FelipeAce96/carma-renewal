@@ -184,18 +184,16 @@ class SymmetricVarianceGammaProcess:
 
 if __name__ == "__main__":
 
-    from utils import get_renewal_times
-    import matplotlib.pyplot as plt
+    from utils import get_renewal_times, plot_levy_process
 
     RENEWAL_TIMES = False
 
     if RENEWAL_TIMES:
-        times = get_renewal_times(n=100, beta = 1, seed=SEED)
+        times = get_renewal_times(n=20, beta = 1, seed=SEED)
     else:
-        times = np.linspace(0, 10, 1000)
+        times = np.linspace(0, 100, 1000)
 
-
-    levy_process = BrownianMotionProcess(mu=2, sigma2=1)
+    levy_process = BrownianMotionProcess(mu=0, sigma2=1)
     increments, path = levy_process.get_increments(times)
 
     # start from zero
@@ -203,14 +201,7 @@ if __name__ == "__main__":
     path = np.concatenate([[0], path])
 
     #plot
-    plt.figure(figsize=(10, 6))
-    plt.plot(times, path, marker='o', linestyle='-', color='b', markersize=0, label='Levy Process Path')
-    plt.plot(times, levy_process.expected_value(times), linestyle='--', color='r', label='Expected Value')
-    plt.title(f"{levy_process.name}")
-    plt.xlabel("Time $t$")
-    plt.ylabel("$L(t)$")
-    plt.legend()
-    plt.show()
+    plot_levy_process(levy_process, times, path)
 
 
 

@@ -18,6 +18,16 @@ def get_renewal_times(n: int, beta: float = 1, seed: int = 32) -> np.ndarray:
     return np.cumsum(gaps)
 
 
+def plot_levy_process(levy_process, times: np.ndarray, path: np.ndarray):
+    plt.figure(figsize=(10, 6))
+    plt.plot(times, path, marker='o', linestyle='-', color='skyblue', markersize=0, label='Levy Process Path')
+    plt.plot(times, levy_process.expected_value(times), linestyle='--', color='r', label='Expected Value')
+    plt.title(f"{levy_process.name}")
+    plt.xlabel("Time $t$")
+    plt.ylabel("$L(t)$")
+    plt.legend()
+    plt.show()
+
 def plot_carma_series(carma_model:CarmaModel, times: np.ndarray, values: np.ndarray):
     plt.figure(figsize=(10, 6))
     plt.plot(times, values, label="CARMA Process")
