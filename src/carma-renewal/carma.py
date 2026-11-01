@@ -170,30 +170,17 @@ class CarmaModel:
     
 if __name__ == "__main__":
     from levy_drivers import *
-    from utils import get_renewal_times
-    from acf import plot_acf_comparison
-    import matplotlib.pyplot as plt
+    from utils import get_renewal_times, plot_carma_series, plot_acf_comparison
 
-
-    params = CarmaParameters(a=np.array([0.8, 0.6]), b_free=np.array([0.2]))
-    levy_process = BrownianMotionProcess(mu=0, sigma2=1)
+    # Define a CARMA(p,q) model with specific parameters and a Levy process
+    params = CarmaParameters(a=np.array([0.8, 0.52]), b_free=np.array([0.25]))
+    levy_process = GammaProcess(alpha=1.0, beta=2.0) 
     carma_model = CarmaModel(params=params, levy_process=levy_process)
-    # print(f"CARMA Model: {carma_model}. (p={carma_model.params.p}, q={carma_model.params.q})")
-    # print(f"Companion Matrix:\n{carma_model.companion_matrix}")
-    # print(f"Roots: {carma_model.roots}")
 
-    # times = np.linspace(0, 10, 100)
-    beta = 0.5
-    times = get_renewal_times(n=100, beta=beta)
+    # Generate renewal times and simulate the CARMA process
+    beta = 1
+    times = get_renewal_times(n=1000, beta=beta)
     values = carma_model.simulate(times=times, delta=0.01)
 
-    plt.figure(figsize=(10, 6))
-    plt.plot(times, values, label="CARMA Process")
-    plt.title(f"CARMA({carma_model.params.p}, {carma_model.params.q}) Process driven by {levy_process.name}")
-    plt.xlabel("Time")
-    plt.ylabel("Process Value")
-    plt.legend()
-    plt.show()
-
-
-    plot_acf_comparison(max_lag=80, times=times, values=values, model=carma_model, beta=beta)
+    plot_carma_series(carma_model=carma_model, times=times, values=values)
+    plot_acf_comparison(max_lag=30, values=values, model=carma_model, beta=beta)
