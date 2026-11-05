@@ -9,7 +9,8 @@ class CarmaParameters:
     """Monic CARMA polynomials in the convention of the 2026 paper.
 
     ``a = (a1, ..., ap)`` represents
-    ``a(z)=z**p+a1*z**(p-1)+...+ap``.
+    ``a(z)=a0z**p+a1*z**(p-1)+...+ap``.
+    ``b(z)=b0 + b1*z + ... + bq*z**q``.
     ``b_free`` contains ``(b0, ..., b[q-1])``
 
     a0 = 1
@@ -27,10 +28,67 @@ class CarmaParameters:
             raise ValueError("a must be a 1D numpy array")
         if not isinstance(self.b_free, np.ndarray) or self.b_free.ndim != 1:
             raise ValueError("b_free must be a 1D numpy array")
+
+        # Determine the orders p and q from the lengths of a and b_free
         self.q = len(self.b_free)
         self.p = len(self.a)
+
         if self.q >= self.p:
             raise ValueError("q must be less than the length of a")
+
+        # Validate stability of the CARMA model. (all roots of the polynomial a(z) must have negative real parts)
+        self._roots =  np.roots(np.r_[1.0, self.a])
+        self._is_stable = bool(np.all(np.real(self._roots) < 0.0))
+
+
+    @property
+    def companion_matrix(self) -> np.ndarray:
+        """Get the companion matrix for the CARMA model."""
+        matrix = np.zeros((self.p, self.p))
+        if self.p > 1:
+            matrix[:-1, 1:] = np.eye(self.p - 1)
+        matrix[-1, :] = -self.a[::-1]
+        return matrix
+
+    @property
+    def ep(self) -> np.ndarray:
+        """Get the ep vector for the CARMA model."""
+        ep = np.zeros(self.p)
+        ep[-1] = 1
+        return ep
+
+    @property
+    def b_vector(self) -> np.ndarray:
+        b = np.zeros(self.p)
+        if self.q > 0:
+            b[: self.q] = self.b_free
+        b[self.q] = 1.0
+        return b
+
+    @property
+    def covariance_matrix(self) -> np.ndarray:
+        return solve_continuous_lyapunov(
+            self.companion_matrix, -np.outer(self.ep, self.ep)
+        )
+
+    def transfer_function_squared(self, frequencies: np.ndarray) -> np.ndarray:
+        u = np.asarray(frequencies, dtype=float)
+        a_value = np.polyval(np.r_[1.0, self.a], 1j * u)
+        b_value = np.polynomial.polynomial.polyval(1j * u, self.b_vector)
+        return np.abs(b_value / a_value) ** 2
+
+    def exponential_renewal_spectrum(
+        self, frequencies: np.ndarray, beta: float, sigma2: float = 1.0
+    ) -> np.ndarray:
+        """Compute the exponential renewal spectrum of the CARMA model. Equation (8) from Bosserhof's 2026 paper."""
+        if beta <= 0 or sigma2 <= 0:
+            raise ValueError("beta and sigma2 must be positive")
+        
+        pedestal = float(self.b_vector @ self.covariance_matrix @ self.b_vector) / beta
+        constant =   (beta* sigma2) / (2.0 * np.pi)
+        return (
+            constant * (pedestal + self.transfer_function_squared(frequencies))
+        )
        
 
 
@@ -49,52 +107,34 @@ class CarmaModel:
             raise ValueError("params must be an instance of CarmaParameters")
         if not isinstance(self.levy_process, LevyProcess):
             raise ValueError("levy_process must be an instance of LevyProcess")
-
-        # Validate stability of the CARMA model. (all roots of the polynomial a(z) must have negative real parts)
-        self._roots =  np.roots(np.r_[1.0, self.params.a])
-        self._is_stable = bool(np.all(np.real(self.roots) < 0.0))
-
-        if not self.is_stable:
-            raise ValueError(f"The CARMA model is not stable. All roots of the polynomial a(z) must have negative real parts. Actual roots: {self._roots}")
+        if not self.params._is_stable:
+            raise ValueError(f"The CARMA model is not stable. All roots of the polynomial a(z) must have negative real parts. Actual roots: {self.params._roots}")
 
 
     @property
     def roots(self) -> np.ndarray:
-        return self._roots
+        return self.params._roots
 
     @property
     def is_stable(self) -> bool:
-        return self._is_stable
+        return self.params._is_stable
 
     @property
     def companion_matrix(self) -> np.ndarray:
-        """Get the companion matrix for the CARMA model."""
-        matrix = np.zeros((self.params.p, self.params.p))
-        if self.params.p > 1:
-            matrix[:-1, 1:] = np.eye(self.params.p - 1)
-        matrix[-1, :] = -self.params.a[::-1]
-        return matrix
+        return self.params.companion_matrix
 
     @property
     def ep(self) -> np.ndarray:
         """Get the ep vector for the CARMA model."""
-        ep = np.zeros(self.params.p)
-        ep[-1] = 1
-        return ep
+        return self.params.ep
 
     @property
     def b_vector(self) -> np.ndarray:
-        b = np.zeros(self.params.p)
-        if self.params.q:
-            b[: self.params.q] = self.params.b_free
-        b[self.params.q] = 1.0
-        return b
+        return self.params.b_vector
 
     @property
     def covariance_matrix(self) -> np.ndarray:
-        return solve_continuous_lyapunov(
-            self.companion_matrix, -np.outer(self.ep, self.ep)
-        )
+        return self.params.covariance_matrix
 
     def autocovariance(self, lag: float) -> float:
         """Compute gamma_Y(h) = Var(L(1)) b.T exp(A |h|) Sigma b."""
@@ -165,17 +205,16 @@ class CarmaModel:
 
 
 
-
-
-    
 if __name__ == "__main__":
     from levy_drivers import *
     from utils import get_renewal_times, plot_carma_series, plot_acf_comparison
 
     # Define a CARMA(p,q) model with specific parameters and a Levy process
     params = CarmaParameters(a=np.array([0.8, 0.52]), b_free=np.array([0.25]))
+    print(f"CARMA parameters: a={params.a}, b_free={params.b_free}, p={params.p}, q={params.q}")
     levy_process = GammaProcess(alpha=1.0, beta=2.0) 
     carma_model = CarmaModel(params=params, levy_process=levy_process)
+    print(f"CARMA parameters: a={params.a}, b_free={params.b_free}, p={params.p}, q={params.q}, b_vector={carma_model.b_vector}, roots={carma_model.roots}, is_stable={carma_model.is_stable}")
 
     # Generate renewal times and simulate the CARMA process
     beta = 1

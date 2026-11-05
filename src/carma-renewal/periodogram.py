@@ -6,7 +6,7 @@ def irregular_periodogram(
     times: np.ndarray,
     values: np.ndarray,
     frequencies: np.ndarray,
-    chunk_size: int = 256,
+    chunk_size: int = 4096,
 ) -> np.ndarray:
     r"""Evaluate ``|sum exp(-i*u*t_k)y_k|^2 / (2*pi*n)``.
 
