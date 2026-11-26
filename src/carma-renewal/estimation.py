@@ -1,5 +1,4 @@
 import warnings
-from duckdb import values
 import numpy as np
 from integration import TrapezoidalIntegration
 from periodogram import irregular_periodogram
@@ -19,8 +18,6 @@ class EstimationResult:
     success: bool
     message: str
     frequency_points: int
-
-
 
 
 class CarmaEstimator:
@@ -75,14 +72,78 @@ class CarmaEstimator:
         if not np.isfinite(beta) or beta <= 0:
             raise ValueError("beta must be positive")
         return float(beta)
+
+
+    def fit_ou_exponential(self, times:np.ndarray, values:np.ndarray, beta: float | None,
+        frequency_limit: int = 20,
+        frequency_points: int = None,
+        bounds: tuple[float, float] = (0.05, 5.0),
+        center: bool = False,
+    ) -> EstimationResult:
+        """Fit the paper's OU special case, equations (9)--(10).
+
+        ``beta=None`` estimates the exponential arrival rate by the reciprocal
+        sample mean gap.  Supplying the known sampling rate reproduces the paper's
+        simulation design. ``center=True`` subtracts the sample mean before
+        computing the periodogram.
+        """
+
+        # Validations
+        self.validate_data(times, values)
+        beta = self.validate_beta(times, beta)
+        
+        if not frequency_points:
+            # number of points must be an odd integer
+            points = len(times) * 10
+            frequency_points = min(points-1 if points % 2 == 0 else points, 299_999)
+
+        # Compute the irregular periodogram.
+        quad = TrapezoidalIntegration(frequency_limit, frequency_points)
+        frequencies = quad.frequencies
+        periodogram = irregular_periodogram(times, values, frequencies, center=center)
+
+
+        def negative_k(theta: float) -> float:
+            shape = 1.0 / (2.0 * theta * beta) + 1.0 / (
+                theta * theta + quad.frequencies**2
+            )
+            shape_integral = np.pi / (2.0 * theta * beta) + np.pi / (
+                theta * (theta + 1.0)
+            )
+            log_g = np.log(shape / shape_integral)
+            return -quad.integrate(log_g * periodogram)
+
+        # Optimize the objective function to find the best parameters
+        result = minimize_scalar(
+            negative_k, bounds=bounds, method="bounded", options={"xatol": 1e-8}
+        )
+
+        theta = float(result.x)
+        params = CarmaParameters(a=np.array([theta]), b_free=np.array([]))
+        phi_tilde = params.exponential_renewal_spectrum(
+                    frequencies, beta, sigma2=1.0
+                )
+        sigma2_l1 = quad.integrate(periodogram) / quad.integrate(phi_tilde)
+
+        return EstimationResult(
+            params=params,
+            sigma2_l1=float(sigma2_l1),
+            beta=beta,
+            objective=float(-result.fun),
+            success=bool(result.success),
+            frequency_points = int(frequency_points),
+            message=str(result.message),
+    )
         
 
-    def estimate(self, times:np.ndarray, values:np.ndarray, beta: float | None,
+    def fit_carma_exponential(self, times:np.ndarray, values:np.ndarray, beta: float | None,
         frequency_limit: int = 20,
         frequency_points: int = None,
         bounds: Sequence[tuple[float, float]] | None = None,
         seed: int | None = None,
-        maxiter: int = 300,) -> dict:
+        maxiter: int = 300,
+        center: bool = False,
+        ) -> EstimationResult:
 
         """
         Fit a CARMA(p,q) model to the given time series data using Whittle estimator for exponential times.
@@ -94,11 +155,11 @@ class CarmaEstimator:
         bounds: Bounds for the optimization variables.
         seed: Random seed for reproducibility.
         maxiter: Maximum number of iterations for optimization.
+        center: Whether to subtract the sample mean before the periodogram.
 
         Returns:
         A dictionary containing the estimated parameters and other relevant information.
         """
-
 
         # Validations
         self.validate_data(times, values)
@@ -113,7 +174,7 @@ class CarmaEstimator:
         # Compute the irregular periodogram.
         quad = TrapezoidalIntegration(frequency_limit, frequency_points)
         frequencies = quad.frequencies
-        periodogram = irregular_periodogram(times, values, frequencies)
+        periodogram = irregular_periodogram(times, values, frequencies, center=center)
 
         def objective_function(vector: np.ndarray) -> float:
             vector = np.asarray(vector, dtype=float)
@@ -139,8 +200,11 @@ class CarmaEstimator:
             if not np.isfinite(s2) or s2 <= 0 or np.any(phi <= 0):
                 return 1e100
 
-            # Return the Whittle likelihood objective function value. Equation (9). 
-            return -1 * quad.integrate(np.log(phi / s2) * periodogram) 
+            log_g = np.log(phi / s2)
+            
+            # Return the Whittle likelihood objective function value. Equation (9).
+            return -1 * quad.integrate(log_g * periodogram)
+            
 
         # Optimize the objective function to find the best parameters
         if not bounds:
@@ -166,6 +230,7 @@ class CarmaEstimator:
 
         # Select the best result between the global and local optimization
         best = local if np.isfinite(local.fun) and local.fun < result.fun else result
+    
         params = CarmaParameters(a=best.x[:self.p], b_free=best.x[self.p:])
 
         phi_tilde = params.exponential_renewal_spectrum(
@@ -174,14 +239,33 @@ class CarmaEstimator:
         sigma2_l1 = quad.integrate(periodogram) / quad.integrate(phi_tilde)
 
         return EstimationResult(
-        params=params,
-        sigma2_l1=float(sigma2_l1),
-        beta=beta,
-        objective=float(-best.fun),
-        success=bool(best.success),
-        frequency_points = int(frequency_points),
-        message=str(best.message),
+            params=params,
+            sigma2_l1=float(sigma2_l1),
+            beta=beta,
+            objective=float(-best.fun),
+            success=bool(best.success),
+            frequency_points = int(frequency_points),
+            message=str(best.message),
     )
+
+
+    def estimate(self, times:np.ndarray, values:np.ndarray, beta: float | None,
+        frequency_limit: int = 20,
+        frequency_points: int = None,
+        bounds: Sequence[tuple[float, float]] | None = None,
+        seed: int | None = None,
+        maxiter: int = 300,
+        use_ou_method: bool = False,
+        center: bool = False,
+        ) -> EstimationResult:
+        """Fit the model; ``center=True`` subtracts the sample mean first."""
+
+        if self.p == 1 and self.q == 0 and use_ou_method:
+            return self.fit_ou_exponential(times, values, beta, frequency_limit, frequency_points, center=center)
+
+        return self.fit_carma_exponential(times, values, beta, frequency_limit, frequency_points, bounds, seed, maxiter, center=center)
+
+
 
 
 if __name__ == "__main__":
@@ -189,21 +273,19 @@ if __name__ == "__main__":
     from utils import get_renewal_times
 
     # Define a CARMA(p,q) model with specific parameters and a Levy processs
-    params = CarmaParameters(a=np.array([0.8, 0.32, 0.21]), b_free=np.array([]))
-    levy_process = CompoundPoissonProcess(_lambda = 2, mu = 0, sigma2=1)
+    params = CarmaParameters(a=np.array([0.9, 0.6, 0.3]), b_free=np.array([0.25]))
+    levy_process = SymmetricVarianceGammaProcess(alpha=1, beta = 2)
     carma_model = CarmaModel(params=params, levy_process=levy_process)
     print(f"CARMA parameters: a={params.a}, b_free={params.b_free}, p={params.p}, q={params.q}, sigma2_l1={carma_model.levy_process.sigma2_l1}, is_stable={carma_model.is_stable}")
 
     # Generate renewal times and simluate the CARMA process
     beta = 1
-    times = get_renewal_times(n=50_000, beta=beta)
+    times = get_renewal_times(n=60_000, beta=beta)
     values = carma_model.simulate(times=times, delta=0.01)
-    values = values - values.mean()
-
 
     # Estimate the parameters
     estimator = CarmaEstimator(p=params.p, q=params.q)
-    result = estimator.estimate(times=times, values=values, beta=beta, seed=42, maxiter=1000)
+    result = estimator.estimate(times=times, values=values, beta=beta, maxiter=1000)
     print(f"Estimated parameters: a={result.params.a}, b_free={result.params.b_free}, sigma2_l1={result.sigma2_l1}, beta={result.beta}, objective={result.objective}, success={result.success}, points={result.frequency_points}")
 
 

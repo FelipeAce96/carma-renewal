@@ -7,6 +7,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src" / "carma-renewal"))
 
 from carma import CarmaModel, CarmaParameters
+from utils import get_renewal_times
 
 
 class UnitDrift:
@@ -14,6 +15,10 @@ class UnitDrift:
 
     def __init__(self):
         self.intervals = []
+
+    @property
+    def sigma2_l1(self) -> float:
+        return 0.0
 
     def get_increments(self, times: np.ndarray):
         self.intervals.append(times.copy())
@@ -29,22 +34,24 @@ class CarmaSimulationTests(unittest.TestCase):
 
     def test_burn_in_uses_exact_endpoint_and_euler_steps(self):
         model, driver = self.make_model()
-        times, values = model.simulate(n=1, delta=0.4, burn_in=1.0)
+        times = np.array([0.0])
+        values = model.simulate(times=times, delta=0.4)
 
         np.testing.assert_array_equal(times, [0.0])
-        np.testing.assert_allclose(driver.intervals[0], [1 / 3, 2 / 3, 1])
-        np.testing.assert_allclose(values, [1 - (2 / 3) ** 3])
+        np.testing.assert_allclose(driver.intervals[0], np.linspace(0.4, 20.0, 50))
+        np.testing.assert_allclose(values, [1 - 0.6**50])
 
     def test_each_renewal_gap_ends_at_an_observation(self):
         model, driver = self.make_model()
-        times, values = model.simulate(n=5, beta_samp=2.0, delta=0.5, burn_in=0.0)
+        times = get_renewal_times(n=5, beta=2.0)
+        values = model.simulate(times=times, delta=0.5)
 
         self.assertEqual(len(times), 5)
-        self.assertEqual(times[0], 0.0)
+        self.assertGreater(times[0], 0.0)
         self.assertTrue(np.all(np.diff(times) > 0))
-        self.assertEqual(len(driver.intervals), 4)
-        expected = [0.0]
-        for gap, step_times in zip(np.diff(times), driver.intervals):
+        self.assertEqual(len(driver.intervals), 5)
+        expected = [1 - 0.5**40]
+        for gap, step_times in zip(np.diff(times), driver.intervals[1:]):
             steps = int(np.ceil(gap / 0.5))
             self.assertEqual(len(step_times), steps)
             self.assertAlmostEqual(step_times[-1], gap)
@@ -54,10 +61,10 @@ class CarmaSimulationTests(unittest.TestCase):
 
     def test_default_burn_in_and_strict_stability_bound(self):
         model, driver = self.make_model(rate=2.0)
-        model.simulate(n=1, delta=0.5)
+        model.simulate(times=np.array([0.0]), delta=0.5)
         self.assertAlmostEqual(driver.intervals[0][-1], 10.0)
         with self.assertRaisesRegex(ValueError, "Euler stability"):
-            model.simulate(n=1, delta=1.0, burn_in=0.0)
+            model.simulate(times=np.array([0.0]), delta=1.0)
 
     def test_b_vector_uses_parameter_coefficients(self):
         params = CarmaParameters(a=np.array([3.0, 2.0]), b_free=np.array([0.5]))

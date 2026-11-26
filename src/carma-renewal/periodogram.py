@@ -7,12 +7,14 @@ def irregular_periodogram(
     values: np.ndarray,
     frequencies: np.ndarray,
     chunk_size: int = 4096,
+    *,
+    center: bool = False,
 ) -> np.ndarray:
     r"""Evaluate ``|sum exp(-i*u*t_k)y_k|^2 / (2*pi*n)``.
 
     Frequencies are processed in chunks to keep memory bounded for long
-    series.  The theory assumes a zero-mean process; centering is therefore
-    enabled by default for finite samples.
+    series. Set ``center=True`` to subtract the sample mean before computing
+    the transform; by default, the supplied values are used unchanged.
     """
 
     t = np.asarray(times, dtype=float)
@@ -26,6 +28,8 @@ def irregular_periodogram(
     if np.any(np.diff(t) <= 0):
         raise ValueError("times must be strictly increasing")
 
+    if center:
+        y = y - y.mean()
 
     result = np.empty_like(u)
     scale = 2.0 * np.pi * len(t)
