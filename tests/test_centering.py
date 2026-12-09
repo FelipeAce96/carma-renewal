@@ -11,6 +11,22 @@ from periodogram import irregular_periodogram
 
 
 class CenteringTests(unittest.TestCase):
+    def test_finufft_periodogram_matches_direct_sum(self) -> None:
+        rng = np.random.default_rng(20261209)
+        times = np.cumsum(rng.exponential(size=80))
+        values = rng.normal(size=len(times)) + 2.0
+        frequencies = np.linspace(-20.0, 20.0, 513)
+
+        for center in (False, True):
+            with self.subTest(center=center):
+                direct = irregular_periodogram(
+                    times, values, frequencies, center=center, backend="direct"
+                )
+                fast = irregular_periodogram(
+                    times, values, frequencies, center=center, backend="finufft"
+                )
+                np.testing.assert_allclose(fast, direct, rtol=1e-9, atol=1e-10)
+
     def test_periodogram_centering_matches_manual_subtraction(self) -> None:
         times = np.array([0.1, 0.5, 1.4, 2.0])
         values = np.array([3.0, 4.0, 2.0, 5.0])

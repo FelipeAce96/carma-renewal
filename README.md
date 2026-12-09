@@ -22,6 +22,7 @@ instalable con `pip install -e .`.
 | `src/carma-renewal/estimation.py` | Ajustes OU y CARMA general mediante el criterio de Whittle |
 | `src/carma-renewal/acf.py` | ACF muestral y ACF teórica en observaciones renewal |
 | `simulations_experiment.py` | Reproducción Monte Carlo de la Tabla 5.3 |
+| `simulations_experiment_carma21.py` | Experimento análogo con CARMA(2,1) y 500 réplicas por escenario |
 | `tests/` | Pruebas de simulación, ACF y centrado |
 
 ## Preparación del entorno
@@ -35,7 +36,7 @@ python -m venv venv
 .\venv\Scripts\python.exe -m unittest discover -s tests -q
 ```
 
-El archivo `requirements.txt` incluye NumPy, SciPy, Matplotlib y sus
+El archivo `requirements.txt` incluye NumPy, SciPy, Matplotlib, FINUFFT y sus
 dependencias fijadas. Si ya existe `venv`, basta usar su intérprete. Los
 ejemplos siguientes suponen que el directorio de trabajo es la raíz de v2.
 Como `src/carma-renewal` contiene un guion en el nombre, hay que agregar esa
@@ -298,9 +299,7 @@ print(fit.params.a, fit.params.b_free, fit.sigma2_l1)
 Los límites por defecto de la ruta general son `(0.05, 6)` para cada
 coeficiente de `a` y `(0.05, 8)` para cada coeficiente libre de `b`. No son
 universales y excluyen, por ejemplo, coeficientes `b` negativos. Proporcione
-límites acordes con el modelo y la escala temporal. Durante la optimización
-general se imprime cada vector candidato; para ejecuciones largas esto puede
-producir mucha salida.
+límites acordes con el modelo y la escala temporal.
 
 `EstimationResult` contiene:
 
@@ -315,6 +314,11 @@ producir mucha salida.
 
 `success=True` indica terminación numérica del optimizador, no que el modelo
 sea correcto ni que la estimación esté cerca del valor verdadero.
+Para mallas grandes, `fit_carma_exponential(...,
+periodogram_backend="finufft")` usa una transformada no uniforme rápida;
+la opción por defecto `"direct"` conserva la suma explícita. FINUFFT se
+solicita con precisión `1e-12` y un hilo por proceso para permitir réplicas
+paralelas.
 
 ## Elección de la malla y costo
 
@@ -387,13 +391,136 @@ Para una corrida breve:
 ```
 
 Los argumentos `--seed` y `--output` permiten cambiar la semilla base y la
-ruta del CSV. El script escribe `results/table53_v2.csv` con cada ajuste y
+ruta del CSV. `--workers 4` distribuye réplicas independientes entre cuatro
+procesos. El script escribe `results/table53_v2.csv` con cada ajuste y
 `results/table53_v2_summary.csv` con medias, RMSE y número de ajustes que
 reportaron éxito. Cada celda impresa como `media (RMSE)` usa
-`RMSE = sqrt(mean((estimación - valor_verdadero)^2))`. El archivo de salida se
-escribe al terminar la corrida completa; si se interrumpe antes, no se crea
-un resultado parcial. Sin las semillas originales del documento, las medias
-Monte Carlo no tienen por qué coincidir exactamente.
+`RMSE = sqrt(mean((estimación - valor_verdadero)^2))`. Cada réplica se agrega
+al CSV al terminar; ejecutar de nuevo el mismo comando reanuda las réplicas
+pendientes y actualiza el resumen al completar todas. Use otro nombre de
+salida al cambiar la semilla o el diseño. Sin las semillas originales del
+documento, las medias Monte Carlo no tienen por qué coincidir exactamente.
+
+## Experimento CARMA(2,1)
+
+`simulations_experiment_carma21.py` repite el diseño anterior con un CARMA de
+segundo orden. Usa
+
+```text
+a(z) = z² + 0.8z + 0.15 = (z + 0.3)(z + 0.5)
+b(z) = z + 0.08
+```
+
+Las raíces de `a` son `-0.3` y `-0.5`, por lo que el modelo es estable;
+la raíz de `b` es `-0.08` y no cancela ningún factor de `a`. Los dos
+conductores, sus varianzas verdaderas (`2` y `0.5`), los tamaños muestrales,
+la tasa de observación y el paso de Euler son los mismos de la Tabla 5.3.
+Para el ajuste se estiman `a1`, `a2`, `b0` y la
+varianza del conductor; se usan límites `[(0.2, 2), (0.02, 0.6),
+(0.01, 0.5)]`, 100 iteraciones máximas de evolución diferencial y un
+refinamiento local. El periodograma se calcula con `center=False`. La malla
+usa al menos 4097 nodos y, si el horizonte observado `T` lo requiere,
+`2*ceil(2*20*T/pi)+1` nodos para resolver las oscilaciones del periodograma.
+
+```powershell
+.\venv\Scripts\python.exe .\simulations_experiment_carma21.py --workers 4
+```
+
+La corrida completa hace 500 réplicas para cada combinación de conductor y
+`n = 100, 500, 1000` (3000 ajustes). Para una verificación rápida:
+
+```powershell
+.\venv\Scripts\python.exe .\simulations_experiment_carma21.py --sizes 100 --reps 2 --workers 2 --output results/carma21_smoke.csv
+```
+
+El archivo `results/carma21_v2_500_adaptive.csv` conserva las estimaciones de cada
+réplica; `results/carma21_v2_500_adaptive_summary.csv` contiene media y RMSE de los
+cuatro parámetros, número de optimizaciones exitosas y cuántos ajustes
+terminaron cerca de un límite, más el rango de nodos usados. La opción
+`--grid fixed` fuerza 4097 nodos y usa otro archivo de salida. Las semillas
+se fijan por conductor, tamaño y
+número de réplica. Al repetir exactamente el comando, el script reanuda
+desde las filas ya guardadas. Use otro `--output` si cambia el diseño o la
+semilla. Las medias y RMSE se calculan sobre todos los ajustes finitos,
+incluidos los que terminan en un límite o cuyo optimizador no reporta éxito;
+las dos cuentas permiten evaluar estos casos por separado.
+
+La comparación con la Tabla 5.3 es metodológica: el documento usa un
+CARMA(1,0), de modo que no existen valores de referencia publicados para
+estos parámetros CARMA(2,1). La recuperación de `a2` y `b0` puede ser menos
+precisa porque sus efectos en el espectro son parecidos para series cortas.
+La corrida principal de 500 réplicas por escenario está resumida en
+`results/carma21_v2_500_adaptive_report.md`. La primera corrida con malla
+fija está en `results/carma21_v2_500_report.md`. Con `n=1000`, la malla
+adaptativa reduce la RMSE de los cuatro parámetros en ambos conductores;
+`a2` y `b0` siguen mostrando una asociación fuerte entre sus estimaciones.
+
+### Extensión a 5000 observaciones
+
+Para repetir el mismo diseño con 500 réplicas por conductor y `n=5000`:
+
+```powershell
+.\venv\Scripts\python.exe .\simulations_experiment_carma21.py --sizes 5000 --reps 500 --workers 8 --periodogram-backend finufft --output results/carma21_v2_n5000_adaptive.csv
+```
+
+La malla adaptativa utiliza aproximadamente 127 000 nodos para este tamaño.
+`finufft` acelera el cálculo del periodograma sin reducir esa resolución;
+en un piloto pareado, las estimaciones de los dos conductores difirieron
+del cálculo directo en menos de `2e-9`. El CSV se puede reanudar con el
+mismo comando. Si la máquina tiene menos memoria o procesadores, reduzca
+`--workers`; esto cambia el tiempo de ejecución, no las semillas.
+La tabla de resultados y la comparación con `n=1000` están en
+`results/carma21_v2_n5000_adaptive_report.md`. Con 5000 observaciones,
+las RMSE de `a2` y `b0` bajaron a aproximadamente 0.035–0.043 y las
+medias de los cuatro parámetros quedaron cerca de sus valores verdaderos.
+
+### Diagnóstico de normalidad asintótica
+
+`asymptotic_normality_diagnostics.py` lee los CSV ya existentes y analiza
+`sqrt(n)*(theta_hat-theta_0)` para `theta=(a1,a2,b0)`. Genera un CSV con
+sesgo escalado, desviación estándar, asimetría, curtosis y una prueba
+marginal de normalidad; también guarda gráficas Q-Q marginales y
+conjuntas. El informe `results/carma21_asymptotic_normality_review.md`
+contrasta los resultados con el Teorema 1 del paper y enumera los supuestos
+y cálculos que todavía faltan. El teorema no incluye una normalidad
+asintótica para la estimación separada de la varianza del conductor.
+
+```powershell
+.\venv\Scripts\python.exe .\asymptotic_normality_diagnostics.py
+```
+
+### Región admisible sin cancelaciones
+
+Para CARMA(2,1), `a(z)` y `b(z)=z+b0` comparten una raíz exactamente cuando
+`a(-b0)=a2-a1*b0+b0²=0`. El argumento opcional `coprime_margin` del
+estimador restringe **ambas** etapas de optimización a
+`a(-b0) >= coprime_margin`. Así, los límites originales se intersectan
+con una región compacta sin cancelaciones. En el experimento se usa
+`coprime_margin=0.02`; el valor verdadero tiene `a(-0.08)=0.0924`, por lo
+que sigue siendo un punto interior. Esta restricción implementa la parte
+de (H3) que faltaba para este modelo y, bajo muestreo exponencial, elimina
+el contraejemplo de identificabilidad señalado en el análisis.
+
+```powershell
+.\venv\Scripts\python.exe .\simulations_experiment_carma21.py --sizes 1000 5000 --reps 500 --workers 8 --periodogram-backend finufft --coprime-margin 0.02 --output results/carma21_v2_coprime_1000_5000.csv
+```
+
+La corrida restringida usa un CSV separado. Su archivo
+`carma21_v2_coprime_1000_5000.csv.design.json` guarda el diseño y evita
+reanudarla con otro margen, semilla o malla. Sin
+`--coprime-margin`, el script conserva el comportamiento anterior para
+reproducir las tablas históricas.
+
+Las 500 réplicas por conductor y por tamaño ya están en
+`results/carma21_v2_coprime_1000_5000.csv`, con un resumen en
+`results/carma21_v2_coprime_1000_5000_summary.csv`. El informe
+`results/carma21_coprime_1000_5000_report.md` compara la corrida anterior
+y explica qué concluye el diagnóstico de normalidad. Para regenerar los
+CSV de diagnóstico y las gráficas Q-Q sin simular otra vez:
+
+```powershell
+.\venv\Scripts\python.exe .\asymptotic_normality_diagnostics.py --constrained
+```
 
 ## Límites actuales
 

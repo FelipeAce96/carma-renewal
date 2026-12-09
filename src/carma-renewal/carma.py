@@ -190,6 +190,15 @@ class CarmaModel:
             # Driver times are relative to this interval, starting from zero.
             step_times = np.linspace(0.0, duration, steps + 1)[1:]
             increments, _ = self.levy_process.get_increments(step_times)
+            if self.params.p == 2:
+                # The two-state Euler update written componentwise avoids
+                # allocating small NumPy arrays at every simulation step.
+                a1, a2 = self.params.a
+                x0, x1 = state
+                for increment in increments:
+                    x0, x1 = x0 + h * x1, x1 - h * (a2 * x0 + a1 * x1) + increment
+                state[:] = x0, x1
+                return
             for increment in increments:
                 state[:] = state + h * (matrix @ state) + ep * increment
 

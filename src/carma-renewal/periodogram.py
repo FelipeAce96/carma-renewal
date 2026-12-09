@@ -9,12 +9,14 @@ def irregular_periodogram(
     chunk_size: int = 4096,
     *,
     center: bool = False,
+    backend: str = "direct",
 ) -> np.ndarray:
     r"""Evaluate ``|sum exp(-i*u*t_k)y_k|^2 / (2*pi*n)``.
 
-    Frequencies are processed in chunks to keep memory bounded for long
-    series. Set ``center=True`` to subtract the sample mean before computing
-    the transform; by default, the supplied values are used unchanged.
+    With ``backend="direct"``, frequencies are processed in chunks to keep
+    memory bounded. ``backend="finufft"`` uses a type-3 nonuniform FFT with
+    requested relative precision 1e-12. Set ``center=True`` to subtract the
+    sample mean before computing the transform.
     """
 
     t = np.asarray(times, dtype=float)
@@ -31,8 +33,18 @@ def irregular_periodogram(
     if center:
         y = y - y.mean()
 
-    result = np.empty_like(u)
     scale = 2.0 * np.pi * len(t)
+    if backend == "finufft":
+        import finufft
+
+        transform = finufft.nufft1d3(
+            t, y.astype(np.complex128), u, eps=1e-12, isign=-1, nthreads=1
+        )
+        return np.abs(transform) ** 2 / scale
+    if backend != "direct":
+        raise ValueError(f"Unknown periodogram backend: {backend}")
+
+    result = np.empty_like(u)
     for start in range(0, len(u), chunk_size):
         stop = min(start + chunk_size, len(u))
         transform = np.exp(-1j * np.outer(u[start:stop], t)) @ y

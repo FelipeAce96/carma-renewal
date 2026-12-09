@@ -4,7 +4,7 @@ from integration import TrapezoidalIntegration
 from periodogram import irregular_periodogram
 from carma import CarmaParameters, CarmaModel
 from typing import Sequence
-from scipy.optimize import differential_evolution, minimize, minimize_scalar
+from scipy.optimize import NonlinearConstraint, differential_evolution, minimize, minimize_scalar
 from dataclasses import dataclass
 
 
@@ -18,6 +18,12 @@ class EstimationResult:
     success: bool
     message: str
     frequency_points: int
+
+
+def carma21_resultant(vector: np.ndarray) -> float:
+    """Return a(-b0); it vanishes exactly when a and b share a root."""
+    a1, a2, b0 = vector
+    return float(a2 - a1 * b0 + b0**2)
 
 
 class CarmaEstimator:
@@ -143,6 +149,8 @@ class CarmaEstimator:
         seed: int | None = None,
         maxiter: int = 300,
         center: bool = False,
+        periodogram_backend: str = "direct",
+        coprime_margin: float | None = None,
         ) -> EstimationResult:
 
         """
@@ -156,6 +164,10 @@ class CarmaEstimator:
         seed: Random seed for reproducibility.
         maxiter: Maximum number of iterations for optimization.
         center: Whether to subtract the sample mean before the periodogram.
+        periodogram_backend: ``"direct"`` or ``"finufft"``.
+        coprime_margin: For CARMA(2,1), require a(-b0) >= this positive value.
+            This selects the non-cancelling component containing the true
+            parameters in the supplied Monte Carlo experiment.
 
         Returns:
         A dictionary containing the estimated parameters and other relevant information.
@@ -164,6 +176,16 @@ class CarmaEstimator:
         # Validations
         self.validate_data(times, values)
         beta = self.validate_beta(times, beta)
+        constraint = None
+        if coprime_margin is not None:
+            if (self.p, self.q) != (2, 1):
+                raise ValueError("coprime_margin is supported only for CARMA(2,1)")
+            if not np.isfinite(coprime_margin) or coprime_margin <= 0:
+                raise ValueError("coprime_margin must be positive and finite")
+            constraint = NonlinearConstraint(
+                carma21_resultant, float(coprime_margin), np.inf,
+                jac=lambda v: np.array([-v[2], 1.0, 2.0 * v[2] - v[0]]),
+            )
         
        
         if not frequency_points:
@@ -174,26 +196,37 @@ class CarmaEstimator:
         # Compute the irregular periodogram.
         quad = TrapezoidalIntegration(frequency_limit, frequency_points)
         frequencies = quad.frequencies
-        periodogram = irregular_periodogram(times, values, frequencies, center=center)
+        periodogram = irregular_periodogram(
+            times, values, frequencies, center=center, backend=periodogram_backend
+        )
+        squared_frequencies = frequencies**2 if (self.p, self.q) == (2, 1) else None
 
         def objective_function(vector: np.ndarray) -> float:
             vector = np.asarray(vector, dtype=float)
-            print(f"Current parameter vector: {vector}")
             if vector.shape[0] != (self.p + self.q):
                 raise ValueError(f"parameter vector must have length p+q, got {vector.shape[0]}.")
             
-            # Check stability of the CARMA model with the given parameters
-            params = CarmaParameters(a = vector[:self.p], b_free=vector[self.p:])
-            if not params._is_stable:
-                return 1e100
-
-            # Compute the theoretical spectrum of Z(t) = sum(T(tk)) with tk ~ Exp(beta)
-            try:
-                phi = params.exponential_renewal_spectrum(
-                    frequencies, beta, sigma2=1.0
-                )
-            except (ValueError, np.linalg.LinAlgError):
-                return 1e100
+            if squared_frequencies is not None:
+                # For CARMA(2,1), stability is equivalent to a1,a2 > 0.
+                # Its state covariance gives b' Sigma b = (1+b0²/a2)/(2*a1).
+                a1, a2, b0 = vector
+                if a1 <= 0 or a2 <= 0:
+                    return 1e100
+                u2 = squared_frequencies
+                pedestal = (1.0 + b0**2 / a2) / (2.0 * a1 * beta)
+                transfer = (b0**2 + u2) / ((a2 - u2) ** 2 + a1**2 * u2)
+                phi = beta / (2.0 * np.pi) * (pedestal + transfer)
+            else:
+                # General CARMA spectrum and stability check.
+                params = CarmaParameters(a=vector[:self.p], b_free=vector[self.p:])
+                if not params._is_stable:
+                    return 1e100
+                try:
+                    phi = params.exponential_renewal_spectrum(
+                        frequencies, beta, sigma2=1.0
+                    )
+                except (ValueError, np.linalg.LinAlgError):
+                    return 1e100
 
             # Compute the integral of phi_z(u, params) / (1 + u^2) over the frequency grid
             s2 = quad.integrate(phi)
@@ -217,19 +250,32 @@ class CarmaEstimator:
             maxiter=maxiter,
             polish=False,
             updating="immediate",
+            constraints=(constraint,) if constraint is not None else (),
             )
 
-        local = minimize(
-            objective_function,
-            result.x,
-            method="L-BFGS-B",
-            jac="3-point",
-            bounds=bounds,
-            options={"ftol": 1e-15, "gtol": 1e-10, "maxiter": 1000},
-        )
+        if constraint is None:
+            local = minimize(
+                objective_function, result.x, method="L-BFGS-B",
+                jac="3-point", bounds=bounds,
+                options={"ftol": 1e-15, "gtol": 1e-10, "maxiter": 1000},
+            )
+        else:
+            local = minimize(
+                objective_function, result.x, method="SLSQP",
+                jac="3-point", bounds=bounds, constraints=(constraint,),
+                options={"ftol": 1e-12, "maxiter": 1000},
+            )
 
-        # Select the best result between the global and local optimization
-        best = local if np.isfinite(local.fun) and local.fun < result.fun else result
+        # A constrained local step may stop outside the admissible set.
+        def admissible(candidate) -> bool:
+            return (np.isfinite(candidate.fun)
+                    and (constraint is None or carma21_resultant(candidate.x)
+                         >= coprime_margin - 1e-10))
+
+        candidates = [candidate for candidate in (result, local) if admissible(candidate)]
+        if not candidates:
+            raise RuntimeError("No admissible CARMA estimate was found")
+        best = min(candidates, key=lambda candidate: candidate.fun)
     
         params = CarmaParameters(a=best.x[:self.p], b_free=best.x[self.p:])
 
@@ -257,13 +303,20 @@ class CarmaEstimator:
         maxiter: int = 300,
         use_ou_method: bool = False,
         center: bool = False,
+        periodogram_backend: str = "direct",
+        coprime_margin: float | None = None,
         ) -> EstimationResult:
         """Fit the model; ``center=True`` subtracts the sample mean first."""
 
         if self.p == 1 and self.q == 0 and use_ou_method:
             return self.fit_ou_exponential(times, values, beta, frequency_limit, frequency_points, center=center)
 
-        return self.fit_carma_exponential(times, values, beta, frequency_limit, frequency_points, bounds, seed, maxiter, center=center)
+        return self.fit_carma_exponential(
+            times, values, beta, frequency_limit, frequency_points,
+            bounds, seed, maxiter, center=center,
+            periodogram_backend=periodogram_backend,
+            coprime_margin=coprime_margin,
+        )
 
 
 

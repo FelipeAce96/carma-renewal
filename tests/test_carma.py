@@ -71,6 +71,35 @@ class CarmaSimulationTests(unittest.TestCase):
         model = CarmaModel(params, UnitDrift())
         np.testing.assert_array_equal(model.b_vector, [0.5, 1.0])
 
+    def test_two_state_euler_matches_matrix_update(self):
+        params = CarmaParameters(a=np.array([0.8, 0.15]), b_free=np.array([0.08]))
+        driver = UnitDrift()
+        model = CarmaModel(params, driver)
+        actual = model.simulate(np.array([0.0, 0.3, 1.0]), delta=0.1)
+
+        state = np.zeros(2)
+        expected = []
+        for step_times in driver.intervals:
+            h = step_times[-1] / len(step_times)
+            for increment in np.diff(step_times, prepend=0.0):
+                state[:] = (state + h * (model.companion_matrix @ state)
+                            + model.ep * increment)
+            expected.append(model.b_vector @ state)
+        np.testing.assert_allclose(actual, expected, rtol=1e-12, atol=1e-12)
+
+    def test_carma21_closed_spectrum_matches_state_space(self):
+        frequencies = np.linspace(-20.0, 20.0, 513)
+        u2 = frequencies**2
+        for a1, a2, b0 in ((0.8, 0.15, 0.08), (1.5, 0.5, 0.4)):
+            params = CarmaParameters(np.array([a1, a2]), np.array([b0]))
+            closed = (1.0 + b0**2 / a2) / (2.0 * a1)
+            closed += (b0**2 + u2) / ((a2 - u2) ** 2 + a1**2 * u2)
+            closed /= 2.0 * np.pi
+            np.testing.assert_allclose(
+                closed, params.exponential_renewal_spectrum(frequencies, beta=1.0),
+                rtol=1e-12, atol=1e-12,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
