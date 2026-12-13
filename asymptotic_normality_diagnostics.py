@@ -2,7 +2,9 @@
 
 Read the saved Monte Carlo estimates; no new trajectories are simulated.
 The theorem concerns theta=(a1,a2,b0), not the separate Levy variance estimate.
-Use ``--constrained`` for the rerun with a coprime margin.
+Use ``--constrained`` for the real-root rerun and ``--complex`` for the
+complex-root experiment, both with a coprime margin. The CSV diagnostics
+include all four sample sizes; the Q-Q figures compare n=1000 and 5000.
 """
 
 import argparse
@@ -16,6 +18,8 @@ import numpy as np
 from numpy.polynomial.legendre import leggauss
 from scipy.stats import chi2, kurtosis, norm, normaltest, skew
 
+from simulations_experiment_carma21 import DESIGNS
+
 
 ROOT = Path(__file__).resolve().parent
 RESULTS = ROOT / "results"
@@ -24,7 +28,6 @@ INPUTS = (
     RESULTS / "carma21_v2_n5000_adaptive.csv",
 )
 PARAMETERS = ("a1_hat", "a2_hat", "b0_hat")
-TRUTH = np.array([0.8, 0.15, 0.08])
 DRIVERS = ("compound_poisson", "variance_gamma")
 SIZES = (100, 500, 1000, 5000)
 
@@ -47,19 +50,20 @@ def load_groups(inputs: tuple[Path, ...], sizes: tuple[int, ...]) -> dict[tuple[
     return groups
 
 
-def scaled_errors(rows: list[dict], n: int) -> np.ndarray:
+def scaled_errors(rows: list[dict], n: int, truth: np.ndarray) -> np.ndarray:
     estimates = np.array([[float(row[name]) for name in PARAMETERS] for row in rows])
     if not np.all(np.isfinite(estimates)):
         raise ValueError("Non-finite coefficient estimate")
-    return np.sqrt(n) * (estimates - TRUTH)
+    return np.sqrt(n) * (estimates - truth)
 
 
-def summarize(groups: dict[tuple[str, int], list[dict]], sizes: tuple[int, ...]) -> list[dict]:
+def summarize(groups: dict[tuple[str, int], list[dict]], sizes: tuple[int, ...],
+              truth: np.ndarray) -> list[dict]:
     output = []
     for driver in DRIVERS:
         for n in sizes:
             rows = groups[driver, n]
-            errors = scaled_errors(rows, n)
+            errors = scaled_errors(rows, n, truth)
             for j, name in enumerate(PARAMETERS):
                 z = errors[:, j]
                 standardized = (z - z.mean()) / z.std(ddof=1)
@@ -80,7 +84,8 @@ def summarize(groups: dict[tuple[str, int], list[dict]], sizes: tuple[int, ...])
     return output
 
 
-def plot_qq(groups: dict[tuple[str, int], list[dict]], path: Path) -> None:
+def plot_qq(groups: dict[tuple[str, int], list[dict]], path: Path,
+            truth: np.ndarray) -> None:
     levels = np.linspace(0.01, 0.99, 99)
     theoretical = norm.ppf(levels)
     fig, axes = plt.subplots(2, 3, figsize=(11, 6.5), sharex=True, sharey=True)
@@ -93,7 +98,7 @@ def plot_qq(groups: dict[tuple[str, int], list[dict]], path: Path) -> None:
             ax = axes[row_index, column_index]
             ax.plot([-3, 3], [-3, 3], color="0.45", lw=1, ls="--")
             for n in (1000, 5000):
-                errors = scaled_errors(groups[driver, n], n)[:, column_index]
+                errors = scaled_errors(groups[driver, n], n, truth)[:, column_index]
                 standardized = (errors - errors.mean()) / errors.std(ddof=1)
                 ax.plot(theoretical, np.quantile(standardized, levels),
                         color=colors[n], lw=1.6, label=f"n={n}")
@@ -110,7 +115,8 @@ def plot_qq(groups: dict[tuple[str, int], list[dict]], path: Path) -> None:
     plt.close(fig)
 
 
-def plot_joint_qq(groups: dict[tuple[str, int], list[dict]], path: Path) -> None:
+def plot_joint_qq(groups: dict[tuple[str, int], list[dict]], path: Path,
+                  truth: np.ndarray) -> None:
     """Compare squared Mahalanobis distances with chi-square(3) quantiles."""
     levels = np.linspace(0.01, 0.99, 99)
     theoretical = chi2.ppf(levels, df=3)
@@ -120,7 +126,7 @@ def plot_joint_qq(groups: dict[tuple[str, int], list[dict]], path: Path) -> None
     for ax, driver in zip(axes, DRIVERS):
         ax.plot([0, 15], [0, 15], color="0.45", lw=1, ls="--")
         for n, color in ((1000, "#ca5b31"), (5000, "#256a9b")):
-            errors = scaled_errors(groups[driver, n], n)
+            errors = scaled_errors(groups[driver, n], n, truth)
             centered = errors - errors.mean(axis=0)
             inverse_covariance = np.linalg.inv(np.cov(errors, rowvar=False))
             distances = np.einsum(
@@ -139,7 +145,7 @@ def plot_joint_qq(groups: dict[tuple[str, int], list[dict]], path: Path) -> None
     plt.close(fig)
 
 
-def population_curvature_eigenvalues() -> np.ndarray:
+def population_curvature_eigenvalues(truth: np.ndarray) -> np.ndarray:
     """Numerically approximate eigenvalues of -W in equation (31), sigma²=1."""
     nodes, weights = leggauss(1024)
     frequencies = np.tan(np.pi * nodes / 2.0)
@@ -152,11 +158,11 @@ def population_curvature_eigenvalues() -> np.ndarray:
         transfer = (b0**2 + u2) / ((a2 - u2) ** 2 + a1**2 * u2)
         return (pedestal + transfer) / (2.0 * np.pi)
 
-    phi = spectrum(TRUTH)
+    phi = spectrum(truth)
     derivatives = []
-    for index in range(len(TRUTH)):
-        h = 1e-5 * TRUTH[index]
-        high, low = TRUTH.copy(), TRUTH.copy()
+    for index in range(len(truth)):
+        h = 1e-5 * truth[index]
+        high, low = truth.copy(), truth.copy()
         high[index] += h
         low[index] -= h
         phi_high, phi_low = spectrum(high), spectrum(low)
@@ -174,25 +180,43 @@ def population_curvature_eigenvalues() -> np.ndarray:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--constrained", action="store_true",
-                        help="Analyze the coprime-margin experiment at n=1000,5000")
+                        help="Analyze the real-root coprime experiment")
+    parser.add_argument("--complex", action="store_true",
+                        help="Analyze the complex-root coprime experiment")
     args = parser.parse_args()
-    inputs = ((RESULTS / "carma21_v2_coprime_1000_5000.csv",)
-              if args.constrained else INPUTS)
-    sizes = (1000, 5000) if args.constrained else SIZES
-    stem = "carma21_coprime_normality" if args.constrained else "carma21_normality"
+    if args.complex and args.constrained:
+        parser.error("Choose either --complex or --constrained")
+    if args.complex:
+        inputs = (RESULTS / "carma21_complex_coprime_100_500.csv",
+                  RESULTS / "carma21_complex_coprime_1000_5000.csv")
+        sizes = SIZES
+        stem = "carma21_complex_normality"
+        design = DESIGNS["complex"]
+    elif args.constrained:
+        inputs = (RESULTS / "carma21_real_coprime_100_500.csv",
+                  RESULTS / "carma21_v2_coprime_1000_5000.csv")
+        sizes = SIZES
+        stem = "carma21_coprime_normality"
+        design = DESIGNS["real"]
+    else:
+        inputs = INPUTS
+        sizes = SIZES
+        stem = "carma21_normality"
+        design = DESIGNS["real"]
+    truth = np.array((*design.a, design.b0))
     groups = load_groups(inputs, sizes)
-    summaries = summarize(groups, sizes)
+    summaries = summarize(groups, sizes, truth)
     csv_path = RESULTS / f"{stem}_diagnostics.csv"
     with csv_path.open("w", newline="", encoding="utf-8") as file:
         writer = csv.DictWriter(file, fieldnames=summaries[0].keys())
         writer.writeheader()
         writer.writerows(summaries)
     image_path = RESULTS / f"{stem}_qq.png"
-    plot_qq(groups, image_path)
+    plot_qq(groups, image_path, truth)
     joint_image_path = RESULTS / f"{stem}_joint_qq.png"
-    plot_joint_qq(groups, joint_image_path)
+    plot_joint_qq(groups, joint_image_path, truth)
     print("Eigenvalues of -W at truth (unit Levy variance):",
-          np.round(population_curvature_eigenvalues(), 6))
+          np.round(population_curvature_eigenvalues(truth), 6))
     for row in summaries:
         if row["n"] == 5000:
             print(f"{row['driver']:17s} {row['parameter']:2s}: "

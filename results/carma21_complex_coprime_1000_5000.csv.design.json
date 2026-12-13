@@ -1,0 +1,29 @@
+{
+  "a": [
+    0.8,
+    0.32
+  ],
+  "b0": 0.08,
+  "bounds": [
+    [
+      0.2,
+      2.0
+    ],
+    [
+      0.02,
+      0.6
+    ],
+    [
+      0.01,
+      0.5
+    ]
+  ],
+  "coprime_margin": 0.02,
+  "euler_step": 0.01,
+  "frequency_limit": 20.0,
+  "grid": "adaptive",
+  "min_frequency_points": 4097,
+  "periodogram_backend": "finufft",
+  "sampling_rate": 1.0,
+  "seed": 20261209
+}

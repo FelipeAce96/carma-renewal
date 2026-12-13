@@ -1,0 +1,43 @@
+{
+  "a": [
+    0.8,
+    0.15
+  ],
+  "b0": 0.08,
+  "bounds": [
+    [
+      0.2,
+      2.0
+    ],
+    [
+      0.02,
+      0.6
+    ],
+    [
+      0.01,
+      0.5
+    ]
+  ],
+  "center": false,
+  "coprime_margin": 0.02,
+  "driver": "compound_poisson",
+  "euler_step": 0.01,
+  "frequency_limits": [
+    10.0,
+    20.0,
+    50.0,
+    100.0
+  ],
+  "frequency_points": [
+    4097,
+    16385,
+    65537
+  ],
+  "maxiter": 100,
+  "n": 500,
+  "periodogram_backend": "finufft",
+  "roots": "real",
+  "sampling_rate": 1.0,
+  "seed": 20261209,
+  "variance": 2.0
+}

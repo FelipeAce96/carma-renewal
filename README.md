@@ -401,10 +401,10 @@ pendientes y actualiza el resumen al completar todas. Use otro nombre de
 salida al cambiar la semilla o el diseño. Sin las semillas originales del
 documento, las medias Monte Carlo no tienen por qué coincidir exactamente.
 
-## Experimento CARMA(2,1)
+## Experimento CARMA(2,1): raíces reales
 
 `simulations_experiment_carma21.py` repite el diseño anterior con un CARMA de
-segundo orden. Usa
+segundo orden. La opción predeterminada `--roots real` usa
 
 ```text
 a(z) = z² + 0.8z + 0.15 = (z + 0.3)(z + 0.5)
@@ -521,6 +521,79 @@ CSV de diagnóstico y las gráficas Q-Q sin simular otra vez:
 ```powershell
 .\venv\Scripts\python.exe .\asymptotic_normality_diagnostics.py --constrained
 ```
+
+### Experimento con raíces complejas conjugadas
+
+El mismo script admite `--roots complex`, que cambia los parámetros verdaderos
+del polinomio autorregresivo a
+
+```text
+a(z) = z² + 0.8z + 0.32 = (z + 0.4 - 0.4i)(z + 0.4 + 0.4i)
+b(z) = z + 0.08
+```
+
+Las raíces `-0.4 ± 0.4i` tienen parte real negativa. El valor verdadero
+`a(-0.08)=0.2624` queda dentro de la región admisible con margen 0.02.
+Se conservan los dos conductores, las semillas, los tiempos de observación,
+los límites de búsqueda y el método de estimación del caso real. Los tiempos
+coinciden por réplica. El burn-in depende de las raíces y consume distintos
+incrementos de ruido, así que las trayectorias de Lévy no quedan pareadas.
+El archivo de salida separado y sus metadatos impiden mezclar los dos
+diseños al reanudar una corrida.
+
+```powershell
+.\venv\Scripts\python.exe .\simulations_experiment_carma21.py --roots complex --sizes 1000 5000 --reps 500 --workers 8 --periodogram-backend finufft --coprime-margin 0.02 --output results/carma21_complex_coprime_1000_5000.csv
+```
+
+Las estimaciones se guardan en
+`results/carma21_complex_coprime_1000_5000.csv`, con un resumen en
+`results/carma21_complex_coprime_1000_5000_summary.csv`. La comparación de
+los dos regímenes de raíces está en
+`results/carma21_real_vs_complex_report.md`.
+
+Para completar la comparación con `n=100` y `n=500`, se usan 500 réplicas
+por conductor y por configuración de raíces, con el mismo margen y método:
+
+```powershell
+.\venv\Scripts\python.exe .\simulations_experiment_carma21.py --roots real --sizes 100 500 --reps 500 --workers 4 --periodogram-backend finufft --coprime-margin 0.02 --output results/carma21_real_coprime_100_500.csv
+.\venv\Scripts\python.exe .\simulations_experiment_carma21.py --roots complex --sizes 100 500 --reps 500 --workers 4 --periodogram-backend finufft --coprime-margin 0.02 --output results/carma21_complex_coprime_100_500.csv
+```
+
+Los archivos `_summary.csv` correspondientes contienen las medias y RMSE.
+El informe comparativo reúne los cuatro tamaños muestrales. Para regenerar
+los diagnósticos de normalidad en CSV para `n=100,500,1000,5000` (y las
+gráficas Q-Q para `n=1000,5000`):
+
+```powershell
+.\venv\Scripts\python.exe .\asymptotic_normality_diagnostics.py --constrained
+.\venv\Scripts\python.exe .\asymptotic_normality_diagnostics.py --complex
+```
+
+### Sensibilidad al límite y número de frecuencias
+
+`frequency_sensitivity_carma21.py` usa el caso de Poisson compuesto,
+`n=500` y raíces reales para estudiar por separado el límite de frecuencia
+`U` y el número de nodos `m`. Para cada réplica simula **una** trayectoria
+y ajusta el modelo en las doce mallas `U=10,20,50,100` ×
+`m=4097,16385,65537`. Cada malla es uniforme en `[-U,U]`, con separación
+`Delta_u=2U/(m-1)`. Conserva FINUFFT, el margen de coprimalidad 0.02, los
+límites de parámetros y las semillas del experimento principal. La malla
+adaptativa anterior con `n=500` y `U=20` usa aproximadamente 11.000–15.000
+nodos según el horizonte observado; `m=16385` da una comparación fija
+algo más fina.
+
+```powershell
+.\venv\Scripts\python.exe .\frequency_sensitivity_carma21.py --reps 500 --workers 8
+```
+
+Cada ajuste se guarda en
+`results/carma21_cp_n500_frequency_sensitivity.csv`; el archivo `_summary.csv`
+resume las medias, RMSE, ajustes próximos a límites y cambios pareados
+respecto a la malla más fina del mismo `U`. La figura `_rmse.png` muestra
+las RMSE de los cuatro parámetros frente a `U` para cada `m`.
+El diseño queda registrado en `.csv.design.json` para reanudar sin mezclar
+configuraciones. El análisis está en
+`results/carma21_cp_n500_frequency_sensitivity_report.md`.
 
 ## Límites actuales
 

@@ -5,8 +5,9 @@ two centered Levy drivers, Euler simulation, and the exponential-renewal Whittle
 estimator. The frequency grid adapts to each observed time span. Each fit is
 appended to a CSV file, so a stopped run can be resumed.
 
-Run ``python simulations_experiment_carma21.py --workers 4`` for 500 replications
-per driver and sample size. Use ``--reps 2`` for a quick smoke test.
+The default ``--roots real`` reproduces the existing design with AR roots
+-0.3 and -0.5. ``--roots complex`` uses -0.4 +/- 0.4i. Run with
+``--workers 4`` for parallel replications; use ``--reps 2`` for a smoke test.
 """
 
 import argparse
@@ -14,6 +15,7 @@ import csv
 import json
 import sys
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -29,10 +31,26 @@ from levy_drivers import CompoundPoissonProcess, SymmetricVarianceGammaProcess
 from utils import get_renewal_times
 
 
-# a(z) = (z + 0.3)(z + 0.5) = z^2 + 0.8z + 0.15; b(z) = z + 0.08.
-# The AR roots are negative and the MA root does not cancel either AR root.
-TRUE_A = np.array([0.8, 0.15])
-TRUE_B0 = 0.08
+@dataclass(frozen=True)
+class Design:
+    """True CARMA coefficients for one root configuration."""
+
+    a: tuple[float, float]
+    b0: float
+
+    @property
+    def roots(self) -> np.ndarray:
+        return np.roots((1.0, *self.a))
+
+    @property
+    def resultant(self) -> float:
+        return carma21_resultant((*self.a, self.b0))
+
+
+DESIGNS = {
+    "real": Design((0.8, 0.15), 0.08),     # -0.3, -0.5
+    "complex": Design((0.8, 0.32), 0.08),  # -0.4 +/- 0.4i
+}
 TRUE_VARIANCE = {"compound_poisson": 2.0, "variance_gamma": 0.5}
 DRIVERS = tuple(TRUE_VARIANCE)
 
@@ -42,7 +60,6 @@ FREQUENCY_LIMIT = 20.0
 MIN_FREQUENCY_POINTS = 4097
 BOUNDS = ((0.2, 2.0), (0.02, 0.6), (0.01, 0.5))
 MAXITER = 100
-TRUE_RESULTANT = carma21_resultant(np.r_[TRUE_A, TRUE_B0])
 
 FIT_FIELDS = (
     "driver", "n", "replicate", "seed", "a1_hat", "a2_hat", "b0_hat",
@@ -59,9 +76,9 @@ def frequency_points(times: np.ndarray, grid: str) -> int:
     return max(MIN_FREQUENCY_POINTS, required)
 
 
-def run_replication(task: tuple[str, int, int, int, str, str, float | None]) -> dict:
-    """Simulate and fit one independently seeded trajectory."""
-    driver, n, replicate, seed, grid, periodogram_backend, coprime_margin = task
+def simulate_replication(driver: str, n: int, seed: int,
+                         design: Design) -> tuple[np.ndarray, np.ndarray]:
+    """Generate one trajectory with the same seeding as the main experiment."""
     times = get_renewal_times(n, beta=SAMPLING_RATE, seed=seed)
     levy_drivers.rng = np.random.default_rng(seed + 10_000_000)
 
@@ -72,8 +89,15 @@ def run_replication(task: tuple[str, int, int, int, str, str, float | None]) -> 
     else:
         raise ValueError(f"Unknown driver: {driver}")
 
-    params = CarmaParameters(a=TRUE_A, b_free=np.array([TRUE_B0]))
+    params = CarmaParameters(a=np.array(design.a), b_free=np.array([design.b0]))
     values = CarmaModel(params, noise).simulate(times=times, delta=EULER_STEP)
+    return times, values
+
+
+def run_replication(task: tuple[str, int, int, int, str, str, float | None, str]) -> dict:
+    """Simulate and fit one independently seeded trajectory."""
+    driver, n, replicate, seed, grid, periodogram_backend, coprime_margin, roots = task
+    times, values = simulate_replication(driver, n, seed, DESIGNS[roots])
     result = CarmaEstimator(2, 1).fit_carma_exponential(
         times, values, beta=SAMPLING_RATE,
         frequency_limit=FREQUENCY_LIMIT,
@@ -113,10 +137,10 @@ def read_fits(path: Path) -> list[dict]:
         return list(reader)
 
 
-def summarize(rows: list[dict]) -> dict:
+def summarize(rows: list[dict], design: Design) -> dict:
     """Monte Carlo means and RMSEs, including finite fits at a search bound."""
     driver = rows[0]["driver"]
-    truth = dict(a1_hat=TRUE_A[0], a2_hat=TRUE_A[1], b0_hat=TRUE_B0,
+    truth = dict(a1_hat=design.a[0], a2_hat=design.a[1], b0_hat=design.b0,
                  sigma2_hat=TRUE_VARIANCE[driver])
     output = {
         "driver": driver, "n": int(rows[0]["n"]), "replications": len(rows),
@@ -142,13 +166,13 @@ def write_summary(path: Path, rows: list[dict]) -> None:
         writer.writerows(rows)
 
 
-def check_constrained_design(args: argparse.Namespace) -> None:
+def check_constrained_design(args: argparse.Namespace, design: Design) -> None:
     """Prevent resuming a constrained experiment with a different design."""
     if args.coprime_margin is None:
         return
     metadata_path = args.output.with_suffix(args.output.suffix + ".design.json")
     design = {
-        "a": TRUE_A.tolist(), "b0": TRUE_B0,
+        "a": list(design.a), "b0": design.b0,
         "bounds": [list(bound) for bound in BOUNDS],
         "coprime_margin": args.coprime_margin, "euler_step": EULER_STEP,
         "frequency_limit": FREQUENCY_LIMIT,
@@ -178,20 +202,24 @@ def main() -> None:
     parser.add_argument("--grid", choices=("adaptive", "fixed"), default="adaptive")
     parser.add_argument("--periodogram-backend", choices=("direct", "finufft"),
                         default="direct")
+    parser.add_argument("--roots", choices=tuple(DESIGNS), default="real",
+                        help="True AR root configuration (default: real)")
     parser.add_argument("--coprime-margin", type=float,
                         help="Require a(-b0) >= this positive value")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    design = DESIGNS[args.roots]
     if any(n < 3 for n in args.sizes) or args.reps < 1 or args.workers < 1:
         parser.error("Sizes must be at least 3; reps and workers must be positive")
     if (args.coprime_margin is not None
             and (not np.isfinite(args.coprime_margin)
-                 or not 0 < args.coprime_margin < TRUE_RESULTANT)):
-        parser.error(f"coprime-margin must lie between 0 and {TRUE_RESULTANT:g}")
+                 or not 0 < args.coprime_margin < design.resultant)):
+        parser.error(f"coprime-margin must lie between 0 and {design.resultant:g}")
     if args.output is None:
         suffix = "_coprime" if args.coprime_margin is not None else ""
-        args.output = ROOT / "results" / f"carma21_v2_500_{args.grid}{suffix}.csv"
-    check_constrained_design(args)
+        root_suffix = "_complex" if args.roots == "complex" else ""
+        args.output = ROOT / "results" / f"carma21_v2_500_{args.grid}{root_suffix}{suffix}.csv"
+    check_constrained_design(args, design)
 
     previous = read_fits(args.output)
     completed = {(r["driver"], int(r["n"]), int(r["replicate"])): r
@@ -222,7 +250,8 @@ def main() -> None:
                             raise ValueError(f"Frequency grid mismatch for {key} in {args.output}")
                     else:
                         tasks.append((driver, n, replicate, seed, args.grid,
-                                      args.periodogram_backend, args.coprime_margin))
+                                      args.periodogram_backend, args.coprime_margin,
+                                      args.roots))
 
                 pool = ProcessPoolExecutor(max_workers=args.workers) if args.workers > 1 else None
                 try:
@@ -246,7 +275,7 @@ def main() -> None:
                      and int(r["replicate"]) < args.reps]
             if len(group) != args.reps:
                 raise RuntimeError(f"Expected {args.reps} fits for {driver}, n={n}")
-            summary = summarize(group)
+            summary = summarize(group, design)
             summaries.append(summary)
             metrics = "  ".join(
                 f"{key}={summary[key + '_mean']:.3f} ({summary[key + '_rmse']:.3f})"

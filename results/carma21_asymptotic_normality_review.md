@@ -107,8 +107,10 @@ a `(2.64,3.03)`. La covarianza escalada todavía no parece estabilizada.
 
 1. **Espacio de parámetros admisible: corregido.** Se intersectó el
    rectángulo original con `a(-b0)>=0.02`; la verdad sigue en el interior.
-   Se repitieron 500 ajustes por conductor para `n=1000` y `n=5000`.
-   Véase `carma21_coprime_1000_5000_report.md`. Esta corrección elimina
+   Se repitieron 500 ajustes por conductor para `n=100,500,1000,5000`,
+   con raíces verdaderas reales y complejas conjugadas. Véanse
+   `carma21_coprime_1000_5000_report.md` y
+   `carma21_real_vs_complex_report.md`. Esta corrección elimina
    el contraejemplo de cancelación de la corrida original.
 2. **Control de la aproximación numérica.** El teorema usa un CARMA
    estacionario continuo y una integral en toda la recta. Nuestro
